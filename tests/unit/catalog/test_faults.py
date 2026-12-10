@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "gen_faults.py"
 @pytest.mark.parametrize(
     ("model_key", "code", "name"),
     [
-        # The 5000 Max Pro's own definitions win over the SolarFlow-wide ones.
+        # The SolarFlow 5 Max's own definitions win over the SolarFlow-wide ones.
         (MAX_PRO, 4, "Wi-Fi/Bluetooth Module Communication Error"),
         (MAX_PRO, 6, "Boot and Project Mismatch"),
         (MAX_PRO, 104, "ARM Relay Closing Timeout"),

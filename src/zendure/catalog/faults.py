@@ -2,7 +2,7 @@
 
 Fault codes are what ``GET /properties/error`` reports. The same code can mean
 different things on different models (e.g. code 6 is "DSP communication error"
-on the SolarFlow line but "Boot and Project Mismatch" on the 5000 Max Pro), so
+on the SolarFlow line but "Boot and Project Mismatch" on the SolarFlow 5 Max), so
 lookups are always per model.
 
 The data comes from the cloud's fault table via ``scripts/gen_faults.py``; only

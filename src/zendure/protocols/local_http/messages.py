@@ -22,7 +22,7 @@ from .codec import decode_property
 from .write_errors import write_error_message
 
 MAX_BATTERIES: Final = 32
-"""Defensive bound on packData length (5000 Max Pro supports far fewer)."""
+"""Defensive bound on packData length (the SolarFlow 5 Max supports far fewer)."""
 
 MAX_FAULT_ENTRIES: Final = 64
 """Defensive bound on the fault report's ``data`` length."""

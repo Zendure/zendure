@@ -36,9 +36,10 @@ class DeviceCapability:
 _CAPABILITIES: tuple[DeviceCapability, ...] = (
     DeviceCapability(
         model_key="solarflow_5000_max_pro",
-        display_name="SolarFlow 5000 Max Pro",
-        # 4 PV inputs per the 5000 Max Pro feature list (candidate until a real
-        # 5000 Max Pro report is seen; its property set matches 2400 AC+).
+        display_name="SolarFlow 5 Max",
+        # 4 PV inputs per the SolarFlow 5 Max feature list; its property set
+        # matches 2400 AC+. The model_id (solarFlow5000MaxPro) is confirmed on
+        # real hardware.
         solar_channels=4,
         aliases=("solarflow5000maxpro",),
     ),

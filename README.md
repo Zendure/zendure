@@ -20,7 +20,7 @@ versions. Read and control are supported for:
 | Model | Reported `product` | Verified on real hardware |
 |---|---|---|
 | SolarFlow 2400 AC+ | `solarFlow2400AC+` | Yes |
-| SolarFlow 5000 Max Pro | `SolarFlow5000MaxPro` | Yes |
+| SolarFlow 5 Max | `SolarFlow5000MaxPro` | Yes |
 
 Protocol values are derived from a real 2400 AC+ report and the public zenSDK
 docs. Items whose meaning is not yet confirmed on hardware are marked

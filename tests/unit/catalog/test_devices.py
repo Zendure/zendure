@@ -23,7 +23,7 @@ def test_lookup_is_case_and_space_insensitive(raw: str) -> None:
 
 def test_capability_fields() -> None:
     capability = lookup_device("SolarFlow5000MaxPro")
-    assert capability.display_name == "SolarFlow 5000 Max Pro"
+    assert capability.display_name == "SolarFlow 5 Max"
     assert capability.solar_channels == 4
 
 
