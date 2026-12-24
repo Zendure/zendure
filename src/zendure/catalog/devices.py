@@ -38,10 +38,10 @@ _CAPABILITIES: tuple[DeviceCapability, ...] = (
         model_key="solarflow_5000_max_pro",
         display_name="SolarFlow 5 Max",
         # 4 PV inputs per the SolarFlow 5 Max feature list; its property set
-        # matches 2400 AC+. The model_id (solarFlow5000MaxPro) is confirmed on
-        # real hardware.
+        # matches 2400 AC+. Real hardware advertises both solarFlow5000MaxPro
+        # (fw 1.0.17 / 1.0.21) and solarFlow5Max (fw 1.0.13 / 1.0.22).
         solar_channels=4,
-        aliases=("solarflow5000maxpro",),
+        aliases=("solarflow5000maxpro", "solarflow5max"),
     ),
     DeviceCapability(
         model_key="solarflow_2400ac_plus",

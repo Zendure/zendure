@@ -14,11 +14,17 @@ from zendure.exceptions import UnsupportedDeviceError
         "SOLARFLOW5000MAXPRO",
         "SolarFlow 5000 Max Pro",
         "  SolarFlow5000MaxPro  ",
+        "solarFlow5Max",
+        "SolarFlow5Max",
+        "SOLARFLOW5MAX",
+        "SolarFlow 5 Max",
+        "  solarFlow5Max  ",
     ],
 )
 def test_lookup_is_case_and_space_insensitive(raw: str) -> None:
     capability = lookup_device(raw)
     assert capability.model_key == "solarflow_5000_max_pro"
+    assert capability.display_name == "SolarFlow 5 Max"
 
 
 def test_capability_fields() -> None:
@@ -42,10 +48,19 @@ def test_2400acplus_is_registered(raw: str) -> None:
     assert capability.solar_channels == 4
 
 
-def test_unknown_product_rejected() -> None:
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "solarFlow800Pro",
+        "solarFlow2400AC",
+        "SolarFlow 2400 AC",
+        "solarFlow2400AC-",
+    ],
+)
+def test_unknown_product_rejected(raw: str) -> None:
     with pytest.raises(UnsupportedDeviceError) as extra:
-        lookup_device("solarFlow800Pro")
-    assert extra.value.product == "solarFlow800Pro"
+        lookup_device(raw)
+    assert extra.value.product == raw
 
 
 def test_normalize_keeps_plus_sign() -> None:

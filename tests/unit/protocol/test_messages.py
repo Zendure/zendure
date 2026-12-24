@@ -61,6 +61,13 @@ def test_real_2400_product_is_supported(report_2400acplus: dict[str, Any]) -> No
     assert report.product_raw == "solarFlow2400AC+"
 
 
+def test_solarflow5max_product_is_supported(report_5000maxpro: dict[str, Any]) -> None:
+    report_5000maxpro["product"] = "solarFlow5Max"
+    report = parse_report(report_5000maxpro)
+    assert report.model_key == "solarflow_5000_max_pro"
+    assert report.product_raw == "solarFlow5Max"
+
+
 @pytest.mark.parametrize("field", ["sn", "product"])
 def test_missing_identity_rejected(
     report_5000maxpro: dict[str, Any], field: str
