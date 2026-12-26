@@ -16,6 +16,8 @@ from .catalog.controls import control, validate_control
 from .events import EventListener, ZendureEvent
 from .exceptions import (
     ClientClosedError,
+    DeviceMismatchError,
+    UnsupportedDeviceError,
     UnsupportedFeatureError,
     ValidationError,
     WriteNotConfirmedError,
@@ -126,6 +128,16 @@ class ZendureClient:
         try:
             report = await self._protocol.async_read()
             snapshot, events = self._store.merge(report)
+        except UnsupportedDeviceError as err:
+            # DHCP can put another model on the same address. Only an
+            # unsupported target should stop the standalone poller.
+            expected = self._store.pinned_serial_number
+            actual = err.serial_number
+            if expected is None or actual is None or actual == expected:
+                raise
+            mismatch = DeviceMismatchError(expected, actual)
+            self._dispatch(self._store.record_failure(mismatch))
+            raise mismatch from None
         except (ZendureConnectionError, ZendureProtocolError) as err:
             self._dispatch(self._store.record_failure(err))
             raise
