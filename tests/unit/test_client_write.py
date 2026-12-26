@@ -1,5 +1,6 @@
 """Write validation and read-back confirmation through a fake protocol."""
 
+import asyncio
 from collections.abc import Mapping
 
 import pytest
@@ -188,3 +189,54 @@ async def test_waits_for_explicit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
         assert snapshot.properties["outputLimit"] == 0
         assert protocol.writes == [{"outputLimit": 0}]
         assert protocol.reads_after_write == 3
+
+
+@pytest.mark.parametrize("cancel_reader", [False, True])
+async def test_inflight_poll_cannot_authorize_write(cancel_reader: bool) -> None:
+    """A slow GET captured the old limit before the write was requested."""
+    captured = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowPoll(MemoryProtocol):
+        async def async_read(self) -> DeviceReport:
+            report = await super().async_read()
+            captured.set()
+            await release.wait()
+            return report
+
+    protocol = SlowPoll()
+    async with ZendureClient(protocol) as client:
+        poll = asyncio.create_task(client.async_refresh())
+        await captured.wait()
+        if cancel_reader:
+            # The underlying shared GET is shielded from reader cancellation.
+            poll.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll
+        protocol.values["inverseMaxPower"] = 300
+        asyncio.get_running_loop().call_soon(release.set)
+        with pytest.raises(ValidationError, match="above maximum"):
+            await client.async_set("outputLimit", 500)
+        assert protocol.writes == []
+        if not cancel_reader:
+            assert (await poll).properties["inverseMaxPower"] == 800
+        assert client.snapshot is not None
+        assert client.snapshot.properties["inverseMaxPower"] == 300
+
+
+async def test_close_at_end_of_preflight_prevents_write() -> None:
+    """A report can trigger shutdown before the waiting writer resumes."""
+    close_tasks: list[asyncio.Task[None]] = []
+
+    class CloseOnRead(MemoryProtocol):
+        async def async_read(self) -> DeviceReport:
+            report = await super().async_read()
+            close_tasks.append(asyncio.create_task(client.close()))
+            return report
+
+    protocol = CloseOnRead()
+    async with ZendureClient(protocol) as client:
+        with pytest.raises(ClientClosedError):
+            await client.async_set("outputLimit", 500)
+        await asyncio.gather(*close_tasks)
+        assert protocol.writes == []
