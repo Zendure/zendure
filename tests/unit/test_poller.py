@@ -15,7 +15,17 @@ from zendure.transport.poller import Poller, next_delay
 
 @pytest.mark.parametrize(
     ("failures", "expected"),
-    [(0, 60), (1, 60), (2, 60), (3, 120), (4, 240), (5, 300), (20, 300)],
+    [
+        (0, 60),
+        (1, 60),
+        (2, 60),
+        (3, 120),
+        (4, 240),
+        (5, 300),
+        (20, 300),
+        (1026, 300),
+        (1_000_000, 300),
+    ],
 )
 def test_next_delay(failures: int, expected: float) -> None:
     assert next_delay(60, failures, backoff_after=3, max_interval=300) == expected
