@@ -59,12 +59,15 @@ def parse_report(payload: Mapping[str, Any]) -> DeviceReport:
         serial_number=serial_number,
         model_key=capability.model_key,
         product_raw=product,
-        properties=_decode_values(raw_properties),
+        # getAll can be echoed by the reader even without any measurement.
+        properties=_decode_values(
+            {k: v for k, v in raw_properties.items() if k != "getAll"}
+        ),
         batteries=batteries,
         batteries_present=batteries_present,
         protocol_version=_optional_int(payload.get("version")),
         message_id=_optional_int(payload.get("messageId")),
-        timestamp=_optional_int(payload.get("timestamp")),
+        timestamp=_timestamp(payload.get("timestamp")),
     )
 
 
