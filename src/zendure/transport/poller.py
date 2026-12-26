@@ -8,6 +8,7 @@ coordinator and does not start this poller.
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from typing import Final
 
@@ -29,7 +30,11 @@ def next_delay(
     """
     if failures < backoff_after:
         return interval
-    return min(interval * 2.0 ** (failures - backoff_after + 1), max_interval)
+    try:
+        return min(math.ldexp(interval, failures - backoff_after + 1), max_interval)
+    except OverflowError:
+        # A prolonged outage must not stop the poller once the delay is capped.
+        return max_interval
 
 
 class Poller:
