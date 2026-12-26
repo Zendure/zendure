@@ -14,6 +14,7 @@ from zendure import (
     DeviceAvailabilityChanged,
     DeviceMismatchError,
     DevicePropertiesChanged,
+    MalformedResponseError,
     UnsupportedDeviceError,
     ZendureClient,
     ZendureConnectionError,
@@ -102,6 +103,153 @@ async def test_recovers_on_first_success(
     assert snapshot.availability is Availability.ONLINE
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"properties": {}, "packData": []},
+        {"properties": {"ignored": []}},
+        {"properties": {"electricLevel": None}},
+        {"properties": {"getAll": 1}},
+        {"packData": [{"sn": "TESTBAT00000001", "packType": 1}]},
+    ],
+)
+async def test_empty_report_does_not_restore_cached_state(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    body: dict[str, Any],
+) -> None:
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report_status = 503
+        await _fail_times(client, 1)
+        offline = client.snapshot
+        client.subscribe(events.append)
+        device.report_status = 200
+        device.report = {"sn": SERIAL, "product": device.report["product"], **body}
+        with pytest.raises(MalformedResponseError):
+            await client.async_refresh()
+        assert client.availability is Availability.OFFLINE
+        assert client.snapshot == offline
+        assert events == []
+
+        # A partial report containing a real zero is enough to recover.
+        device.report["properties"] = {"electricLevel": 0}
+        snapshot = await client.async_refresh()
+        assert snapshot.availability is Availability.ONLINE
+        assert snapshot.properties["electricLevel"] == 0
+        assert isinstance(events[0], DeviceAvailabilityChanged)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        '"sn":"OTHER","properties":{"electricLevel":8}',
+        '"properties":{"inverseMaxPower":100,"inverseMaxPower":800}',
+        '"properties":{"electricLevel":NaN}',
+        '"properties":{"inverseMaxPower":1e309}',
+        '"properties":{"load":Infinity}',
+        '"packData":[{"sn":"TESTBAT00000001","socLevel":-Infinity}]',
+    ],
+)
+async def test_invalid_json_values_do_not_restore_cached_state(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    fields: str,
+) -> None:
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report_status = 503
+        await _fail_times(client, 1)
+        offline = client.snapshot
+        client.subscribe(events.append)
+
+        device.report_status = 200
+        device.report_raw = (
+            f'{{"product":"{device.report["product"]}",{fields},"sn":"{SERIAL}"}}'
+        ).encode()
+        with pytest.raises(MalformedResponseError):
+            await client.async_refresh()
+        assert client.snapshot == offline
+        assert events == []
+
+        device.report_raw = None
+        device.report["properties"] = {"electricLevel": 0.0}
+        recovered = await client.async_refresh()
+        assert recovered.availability is Availability.ONLINE
+        assert recovered.properties["electricLevel"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        '"inverseMaxPower":100,"inverseMaxPower":800',
+        '"inverseMaxPower":1e309',
+        '"inverseMaxPower":NaN',
+    ],
+)
+async def test_invalid_limit_response_cannot_authorize_write(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    limits: str,
+) -> None:
+    async with _client(server, session) as client:
+        device.report["properties"] = {"inverseMaxPower": 800, "outputLimit": 500}
+        await client.async_refresh()
+        device.report_raw = (
+            f'{{"sn":"{SERIAL}","product":"{device.report["product"]}",'
+            f'"properties":{{{limits},"outputLimit":500}}}}'
+        ).encode()
+        with pytest.raises(MalformedResponseError):
+            await client.async_set("outputLimit", 500)
+        assert device.writes == []
+
+        device.report_raw = None
+        await client.async_set("outputLimit", 500)
+        assert len(device.writes) == 1
+        assert device.writes[0]["properties"] == {"outputLimit": 500}
+
+
+async def test_ambiguous_acknowledgement_never_retries_a_write(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    device.report["properties"] = {"inverseMaxPower": 800, "outputLimit": 500}
+    device.write_reply = (
+        b'{"success":false,"success":true,"code":200,"sn":"TESTDEV00000001"}'
+    )
+    async with _client(server, session) as client:
+        with pytest.raises(MalformedResponseError):
+            await client.async_set("outputLimit", 500)
+        assert len(device.writes) == 1
+        assert device.report_calls == 1
+
+
+async def test_recovery_ignores_bad_timestamp(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report["sn"] = "OTHERDEV0000001"
+        with pytest.raises(DeviceMismatchError):
+            await client.async_refresh()
+        assert client.availability is Availability.OFFLINE
+
+        device.report["sn"] = SERIAL
+        device.report["timestamp"] = 1_791_959_594_000  # milliseconds, not seconds
+        del device.report["properties"]
+        device.report["packData"] = [{"sn": "TESTBAT00000001", "socLevel": 0}]
+        snapshot = await client.async_refresh()
+        assert snapshot.availability is Availability.ONLINE
+        assert snapshot.updated_at is None
+        assert snapshot.batteries[0].properties["socLevel"] == 0
+        assert client.snapshot == snapshot
+
+
 async def test_concurrent_failures_count_once(
     server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
 ) -> None:
@@ -137,6 +285,56 @@ async def test_unsupported_model_not_counted(
         with pytest.raises(UnsupportedDeviceError):
             await client.async_refresh()
         assert client.availability is Availability.ONLINE
+
+
+async def test_configured_serial_takes_priority_over_unknown_product(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    async with _client(server, session, expected_serial_number=SERIAL) as client:
+        device.report.update(sn="OTHERDEV0000001", product="solarFlow800Pro")
+        with pytest.raises(DeviceMismatchError) as exc:
+            await client.async_set("outputLimit", 500)
+        assert device.writes == []
+        assert SERIAL not in str(exc.value)
+        assert "OTHERDEV0000001" not in str(exc.value)
+        assert client.snapshot is None
+
+
+async def test_poller_recovers_after_foreign_unsupported_model(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    """A router can temporarily put another product at the bound address."""
+    offline, online = asyncio.Event(), asyncio.Event()
+
+    def changed(event: ZendureEvent) -> None:
+        if isinstance(event, DeviceAvailabilityChanged):
+            if event.current is Availability.OFFLINE:
+                offline.set()
+            elif event.current is Availability.ONLINE:
+                online.set()
+
+    async with _client(
+        server, session, offline_threshold=2, scan_interval=0.01, max_backoff=0.05
+    ) as client:
+        await client.async_refresh()
+        client.subscribe(changed)
+        original = device.report
+        device.report = {
+            "sn": "OTHERDEV0000001",
+            "product": "solarFlow800Pro",
+            "properties": {"electricLevel": 99},
+        }
+        client.start()
+        await asyncio.wait_for(offline.wait(), timeout=2)
+        assert client.snapshot is not None
+        assert client.snapshot.serial_number == SERIAL
+        assert client.snapshot.properties["electricLevel"] == 10
+
+        original["properties"]["electricLevel"] = 23
+        device.report = original
+        await asyncio.wait_for(online.wait(), timeout=2)
+        assert client.snapshot.properties["electricLevel"] == 23
+        assert device.writes == []
 
 
 async def test_different_device_on_host_is_failure(

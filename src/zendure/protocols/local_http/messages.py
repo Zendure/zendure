@@ -14,6 +14,7 @@ from ...catalog.devices import lookup_device
 from ...exceptions import (
     DeviceMismatchError,
     MalformedResponseError,
+    UnsupportedDeviceError,
     WriteRejectedError,
 )
 from ...models import PropertyValue
@@ -46,7 +47,11 @@ def parse_report(payload: Mapping[str, Any]) -> DeviceReport:
     product = payload.get("product")
     if not isinstance(product, str) or not product:
         raise MalformedResponseError("report has no product identifier")
-    capability = lookup_device(product)
+    try:
+        capability = lookup_device(product)
+    except UnsupportedDeviceError as err:
+        err.serial_number = serial_number
+        raise
 
     raw_properties = payload.get("properties", {})
     if not isinstance(raw_properties, Mapping):
@@ -59,12 +64,15 @@ def parse_report(payload: Mapping[str, Any]) -> DeviceReport:
         serial_number=serial_number,
         model_key=capability.model_key,
         product_raw=product,
-        properties=_decode_values(raw_properties),
+        # getAll can be echoed by the reader even without any measurement.
+        properties=_decode_values(
+            {k: v for k, v in raw_properties.items() if k != "getAll"}
+        ),
         batteries=batteries,
         batteries_present=batteries_present,
         protocol_version=_optional_int(payload.get("version")),
         message_id=_optional_int(payload.get("messageId")),
-        timestamp=_optional_int(payload.get("timestamp")),
+        timestamp=_timestamp(payload.get("timestamp")),
     )
 
 

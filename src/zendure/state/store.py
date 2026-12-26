@@ -24,7 +24,7 @@ from ..events import (
     FaultRaised,
     ZendureEvent,
 )
-from ..exceptions import DeviceMismatchError, ValidationError
+from ..exceptions import DeviceMismatchError, MalformedResponseError, ValidationError
 from ..models import Availability, BatterySnapshot, DeviceSnapshot, PropertyValue
 from .merge import compute_changes, merge_values
 from .report import DeviceReport, FaultReport
@@ -76,6 +76,11 @@ class DeviceStore:
         return self._consecutive_failures
 
     @property
+    def pinned_serial_number(self) -> str | None:
+        """The configured serial, or the first successfully merged identity."""
+        return self._expected_serial_number or self._serial_number
+
+    @property
     def has_identity(self) -> bool:
         """Whether at least one report has been merged."""
         return self._serial_number is not None
@@ -87,10 +92,20 @@ class DeviceStore:
             DeviceMismatchError: the report comes from a different device than
                 the pinned one. Nothing is merged; the caller counts it as a
                 failed read.
+            MalformedResponseError: no device or battery values were reported.
         """
-        pinned = self._expected_serial_number or self._serial_number
+        pinned = self.pinned_serial_number
         if pinned is not None and report.serial_number != pinned:
             raise DeviceMismatchError(pinned, report.serial_number)
+        # Identity alone must not restore cached values or reset the failure count.
+        if not any(
+            value is not None for value in report.properties.values()
+        ) and not any(
+            value is not None
+            for battery in report.batteries
+            for value in battery.properties.values()
+        ):
+            raise MalformedResponseError("report has no device or battery values")
 
         if self._availability is Availability.OFFLINE:
             _LOGGER.info(
