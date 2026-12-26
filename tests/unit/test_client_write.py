@@ -134,3 +134,57 @@ async def test_closed_client_cannot_write() -> None:
     with pytest.raises(ClientClosedError):
         await client.async_set("outputLimit", 500)
     assert protocol.writes == []
+
+
+async def test_cached_bound_cannot_authorize_write() -> None:
+    protocol = MemoryProtocol()
+    async with ZendureClient(protocol) as client:
+        await client.async_refresh()
+        del protocol.values["inverseMaxPower"]
+        with pytest.raises(ValidationError, match="upper bound"):
+            await client.async_set("outputLimit", 500)
+        assert protocol.writes == []
+        assert client.snapshot is not None
+        assert client.snapshot.properties["inverseMaxPower"] == 800
+
+
+class PartialReadbackProtocol(MemoryProtocol):
+    """Only some post-write reports include the requested property."""
+
+    def __init__(self, missing_reads: int) -> None:
+        super().__init__()
+        self.values["outputLimit"] = 0
+        self.missing_reads = missing_reads
+        self.reads_after_write = 0
+
+    async def async_read(self) -> DeviceReport:
+        if self.writes:
+            self.reads_after_write += 1
+            if self.reads_after_write <= self.missing_reads:
+                self.values.pop("outputLimit", None)
+            else:
+                self.values["outputLimit"] = 0
+        return await super().async_read()
+
+
+async def test_cached_zero_cannot_confirm_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("zendure.client._CONFIRM_DELAY_S", 0)
+    protocol = PartialReadbackProtocol(missing_reads=100)
+    async with ZendureClient(protocol) as client:
+        with pytest.raises(WriteNotConfirmedError, match="not confirmed"):
+            await client.async_set("outputLimit", 0)
+        assert protocol.writes == [{"outputLimit": 0}]
+        assert client.snapshot is not None
+        assert client.snapshot.properties["outputLimit"] == 0
+
+
+async def test_waits_for_explicit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("zendure.client._CONFIRM_DELAY_S", 0)
+    protocol = PartialReadbackProtocol(missing_reads=2)
+    async with ZendureClient(protocol) as client:
+        snapshot = await client.async_set("outputLimit", 0)
+        assert snapshot.properties["outputLimit"] == 0
+        assert protocol.writes == [{"outputLimit": 0}]
+        assert protocol.reads_after_write == 3
