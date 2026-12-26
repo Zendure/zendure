@@ -14,6 +14,7 @@ from zendure import (
     DeviceAvailabilityChanged,
     DeviceMismatchError,
     DevicePropertiesChanged,
+    MalformedResponseError,
     UnsupportedDeviceError,
     ZendureClient,
     ZendureConnectionError,
@@ -100,6 +101,67 @@ async def test_recovers_on_first_success(
         device.report_status = 200
         snapshot = await client.async_refresh()
     assert snapshot.availability is Availability.ONLINE
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"properties": {}, "packData": []},
+        {"properties": {"ignored": []}},
+        {"properties": {"electricLevel": None}},
+        {"properties": {"getAll": 1}},
+        {"packData": [{"sn": "TESTBAT00000001", "packType": 1}]},
+    ],
+)
+async def test_empty_report_does_not_restore_cached_state(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    body: dict[str, Any],
+) -> None:
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report_status = 503
+        await _fail_times(client, 1)
+        offline = client.snapshot
+        client.subscribe(events.append)
+        device.report_status = 200
+        device.report = {"sn": SERIAL, "product": device.report["product"], **body}
+        with pytest.raises(MalformedResponseError):
+            await client.async_refresh()
+        assert client.availability is Availability.OFFLINE
+        assert client.snapshot == offline
+        assert events == []
+
+        # A partial report containing a real zero is enough to recover.
+        device.report["properties"] = {"electricLevel": 0}
+        snapshot = await client.async_refresh()
+        assert snapshot.availability is Availability.ONLINE
+        assert snapshot.properties["electricLevel"] == 0
+        assert isinstance(events[0], DeviceAvailabilityChanged)
+
+
+async def test_recovery_ignores_bad_timestamp(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report["sn"] = "OTHERDEV0000001"
+        with pytest.raises(DeviceMismatchError):
+            await client.async_refresh()
+        assert client.availability is Availability.OFFLINE
+
+        device.report["sn"] = SERIAL
+        device.report["timestamp"] = 1_791_959_594_000  # milliseconds, not seconds
+        del device.report["properties"]
+        device.report["packData"] = [{"sn": "TESTBAT00000001", "socLevel": 0}]
+        snapshot = await client.async_refresh()
+        assert snapshot.availability is Availability.ONLINE
+        assert snapshot.updated_at is None
+        assert snapshot.batteries[0].properties["socLevel"] == 0
+        assert client.snapshot == snapshot
 
 
 async def test_concurrent_failures_count_once(
