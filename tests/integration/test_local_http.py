@@ -11,6 +11,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from fake_device import FakeDevice
 
@@ -50,6 +51,22 @@ async def test_read_http_error_is_protocol_error(
         await _protocol(server, session).async_read()
     assert excinfo.value.status == 500
     assert isinstance(excinfo.value, ZendureProtocolError)
+
+
+async def test_read_redirect_cannot_supply_a_report(
+    session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    async def redirect(_request: web.Request) -> web.Response:
+        raise web.HTTPFound("/elsewhere")
+
+    app = web.Application()
+    app.router.add_get("/properties/report", redirect)
+    app.router.add_get("/elsewhere", device.handle_report)
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(HttpStatusError) as excinfo:
+            await _protocol(server, session).async_read()
+    assert excinfo.value.status == 302
+    assert device.report_calls == 0
 
 
 async def test_read_invalid_json(
@@ -147,6 +164,30 @@ async def test_write_encodes_and_posts(
             "properties": {"socSet": 900, "acMode": 2},
         }
     ]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_write_redirect_cannot_replay_or_acknowledge_a_command(
+    session: aiohttp.ClientSession, status: int
+) -> None:
+    calls = []
+
+    async def handle(request: web.Request) -> web.Response:
+        calls.append((request.method, request.path))
+        if request.path == "/properties/write":
+            return web.Response(status=status, headers={"Location": "/elsewhere"})
+        # Some redirects replay the POST. Others substitute a GET. Neither
+        # response can acknowledge the original command.
+        return web.Response(body=_write_reply("DEVSN"))
+
+    app = web.Application()
+    app.router.add_post("/properties/write", handle)
+    app.router.add_route("*", "/elsewhere", handle)
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(WriteRejectedError) as excinfo:
+            await _protocol(server, session).async_write("DEVSN", {"outputLimit": 500})
+    assert excinfo.value.code == status
+    assert calls == [("POST", "/properties/write")]
 
 
 async def test_write_request_id_increments(

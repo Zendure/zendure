@@ -1,7 +1,7 @@
 """``ZendureClient``: the public facade (read path).
 
 Depends only on the abstract ``DeviceProtocol``, never on a concrete protocol.
-Every read goes through ``async_refresh`` (whether triggered by the built-in
+Every read goes through ``_refresh`` (whether triggered by the built-in
 poller or by the caller, e.g. a Home Assistant coordinator), so failure
 counting and availability are consistent no matter who drives refreshes.
 """
@@ -24,10 +24,15 @@ from .exceptions import (
 )
 from .models import Availability, DeviceSnapshot, PropertyValue
 from .protocols.base import DeviceProtocol
+from .state.report import DeviceReport
 from .state.store import DEFAULT_OFFLINE_THRESHOLD, DeviceStore
 from .transport.poller import DEFAULT_MAX_BACKOFF, DEFAULT_SCAN_INTERVAL, Poller
 
 _LOGGER = logging.getLogger(__name__)
+
+# Keep each merged view paired with the report that produced it. A property
+# retained from an earlier poll cannot validate or confirm a write.
+type _RefreshResult = tuple[DeviceSnapshot, DeviceReport]
 
 # Device reports can lag a successful write. Retry the confirmation GET only;
 # the write itself is never retried.
@@ -59,7 +64,7 @@ class ZendureClient:
             backoff_after=offline_threshold,
         )
         self._listeners: list[EventListener] = []
-        self._inflight: asyncio.Task[DeviceSnapshot] | None = None
+        self._inflight: asyncio.Task[_RefreshResult] | None = None
         self._closed = False
         self._write_lock = asyncio.Lock()
         self._faults_supported: bool | None = None
@@ -107,6 +112,10 @@ class ZendureClient:
                 (counted toward the offline threshold).
             UnsupportedDeviceError: the model is not supported (not counted).
         """
+        snapshot, _ = await self._refresh()
+        return snapshot
+
+    async def _refresh(self) -> _RefreshResult:
         if self._closed:
             raise ClientClosedError("client is closed")
         # Join only a request that is still running; a finished one (whose
@@ -116,13 +125,18 @@ class ZendureClient:
             self._inflight.add_done_callback(self._clear_inflight)
         return await asyncio.shield(self._inflight)
 
-    def _clear_inflight(self, task: asyncio.Task[DeviceSnapshot]) -> None:
+    async def _drain_refresh(self) -> None:
+        """Wait out any poll started before this write or its acknowledgement."""
+        if (task := self._inflight) is not None and not task.done():
+            await asyncio.shield(task)
+
+    def _clear_inflight(self, task: asyncio.Task[_RefreshResult]) -> None:
         if self._inflight is task:
             self._inflight = None
         if not task.cancelled():
             task.exception()  # Mark as retrieved; the awaiting caller re-raises.
 
-    async def _refresh_once(self) -> DeviceSnapshot:
+    async def _refresh_once(self) -> _RefreshResult:
         try:
             report = await self._protocol.async_read()
             snapshot, events = self._store.merge(report)
@@ -130,7 +144,7 @@ class ZendureClient:
             self._dispatch(self._store.record_failure(err))
             raise
         self._dispatch(events)
-        return snapshot
+        return snapshot, report
 
     async def async_refresh_faults(self) -> DeviceSnapshot:
         """Read the active fault codes once and merge them.
@@ -180,31 +194,31 @@ class ZendureClient:
             # Reject unknown/read-only/type errors before requesting identity.
             if description is None or not description.writable:
                 validate_control(key, value)
-            snapshot = await self.async_refresh()
+            # A poll already in progress may have sampled an older power limit.
+            await self._drain_refresh()
+            snapshot, report = await self._refresh()
+            if self._closed:
+                raise ClientClosedError("client is closed")
             dynamic_max = None
             if description is not None and description.max_source_key is not None:
-                bound = snapshot.properties.get(description.max_source_key)
+                bound = report.properties.get(description.max_source_key)
                 if isinstance(bound, bool) or not isinstance(bound, (int, float)):
                     raise ValidationError(f"{key} upper bound is unavailable")
                 dynamic_max = float(bound)
             normalized = validate_control(key, value, dynamic_max=dynamic_max)
             await self._protocol.async_write(snapshot.serial_number, {key: normalized})
-            if self._inflight is not None and not self._inflight.done():
-                await asyncio.shield(self._inflight)
-            confirmed = await self._confirm_write(key, normalized)
-            if confirmed.properties.get(key) != normalized:
-                raise WriteNotConfirmedError(f"{key} write not confirmed by read-back")
-            return confirmed
+            await self._drain_refresh()
+            return await self._confirm_write(key, normalized)
 
     async def _confirm_write(self, key: str, expected: PropertyValue) -> DeviceSnapshot:
-        """Re-read until the device reports ``expected``, or attempts are exhausted."""
-        snapshot = await self.async_refresh()
-        for _ in range(_CONFIRM_ATTEMPTS - 1):
-            if snapshot.properties.get(key) == expected:
+        """Wait for an explicit match in a post-write report."""
+        for attempt in range(_CONFIRM_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_CONFIRM_DELAY_S)
+            snapshot, report = await self._refresh()
+            if report.properties.get(key) == expected:
                 return snapshot
-            await asyncio.sleep(_CONFIRM_DELAY_S)
-            snapshot = await self.async_refresh()
-        return snapshot
+        raise WriteNotConfirmedError(f"{key} write not confirmed by read-back")
 
     def start(self) -> None:
         """Start the built-in poller (standalone use; HA drives refreshes itself)."""
