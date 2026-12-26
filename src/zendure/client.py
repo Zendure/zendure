@@ -125,6 +125,11 @@ class ZendureClient:
             self._inflight.add_done_callback(self._clear_inflight)
         return await asyncio.shield(self._inflight)
 
+    async def _drain_refresh(self) -> None:
+        """Wait out any poll started before this write or its acknowledgement."""
+        if (task := self._inflight) is not None and not task.done():
+            await asyncio.shield(task)
+
     def _clear_inflight(self, task: asyncio.Task[_RefreshResult]) -> None:
         if self._inflight is task:
             self._inflight = None
@@ -189,7 +194,11 @@ class ZendureClient:
             # Reject unknown/read-only/type errors before requesting identity.
             if description is None or not description.writable:
                 validate_control(key, value)
+            # A poll already in progress may have sampled an older power limit.
+            await self._drain_refresh()
             snapshot, report = await self._refresh()
+            if self._closed:
+                raise ClientClosedError("client is closed")
             dynamic_max = None
             if description is not None and description.max_source_key is not None:
                 bound = report.properties.get(description.max_source_key)
@@ -198,8 +207,7 @@ class ZendureClient:
                 dynamic_max = float(bound)
             normalized = validate_control(key, value, dynamic_max=dynamic_max)
             await self._protocol.async_write(snapshot.serial_number, {key: normalized})
-            if self._inflight is not None and not self._inflight.done():
-                await asyncio.shield(self._inflight)
+            await self._drain_refresh()
             return await self._confirm_write(key, normalized)
 
     async def _confirm_write(self, key: str, expected: PropertyValue) -> DeviceSnapshot:
