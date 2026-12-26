@@ -106,6 +106,8 @@ class HttpTransport:
                     data=body,
                     headers=_JSON_HEADERS if body is not None else None,
                     timeout=self._timeout,
+                    # A 307 or 308 can otherwise resend a command.
+                    allow_redirects=False,
                 ) as response:
                     raw = await self._read_capped(response, method, path)
                     status = response.status
