@@ -287,6 +287,56 @@ async def test_unsupported_model_not_counted(
         assert client.availability is Availability.ONLINE
 
 
+async def test_configured_serial_takes_priority_over_unknown_product(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    async with _client(server, session, expected_serial_number=SERIAL) as client:
+        device.report.update(sn="OTHERDEV0000001", product="solarFlow800Pro")
+        with pytest.raises(DeviceMismatchError) as exc:
+            await client.async_set("outputLimit", 500)
+        assert device.writes == []
+        assert SERIAL not in str(exc.value)
+        assert "OTHERDEV0000001" not in str(exc.value)
+        assert client.snapshot is None
+
+
+async def test_poller_recovers_after_foreign_unsupported_model(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    """A router can temporarily put another product at the bound address."""
+    offline, online = asyncio.Event(), asyncio.Event()
+
+    def changed(event: ZendureEvent) -> None:
+        if isinstance(event, DeviceAvailabilityChanged):
+            if event.current is Availability.OFFLINE:
+                offline.set()
+            elif event.current is Availability.ONLINE:
+                online.set()
+
+    async with _client(
+        server, session, offline_threshold=2, scan_interval=0.01, max_backoff=0.05
+    ) as client:
+        await client.async_refresh()
+        client.subscribe(changed)
+        original = device.report
+        device.report = {
+            "sn": "OTHERDEV0000001",
+            "product": "solarFlow800Pro",
+            "properties": {"electricLevel": 99},
+        }
+        client.start()
+        await asyncio.wait_for(offline.wait(), timeout=2)
+        assert client.snapshot is not None
+        assert client.snapshot.serial_number == SERIAL
+        assert client.snapshot.properties["electricLevel"] == 10
+
+        original["properties"]["electricLevel"] = 23
+        device.report = original
+        await asyncio.wait_for(online.wait(), timeout=2)
+        assert client.snapshot.properties["electricLevel"] == 23
+        assert device.writes == []
+
+
 async def test_different_device_on_host_is_failure(
     server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
 ) -> None:
