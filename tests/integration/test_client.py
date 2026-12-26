@@ -143,6 +143,92 @@ async def test_empty_report_does_not_restore_cached_state(
         assert isinstance(events[0], DeviceAvailabilityChanged)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        '"sn":"OTHER","properties":{"electricLevel":8}',
+        '"properties":{"inverseMaxPower":100,"inverseMaxPower":800}',
+        '"properties":{"electricLevel":NaN}',
+        '"properties":{"inverseMaxPower":1e309}',
+        '"properties":{"load":Infinity}',
+        '"packData":[{"sn":"TESTBAT00000001","socLevel":-Infinity}]',
+    ],
+)
+async def test_invalid_json_values_do_not_restore_cached_state(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    fields: str,
+) -> None:
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report_status = 503
+        await _fail_times(client, 1)
+        offline = client.snapshot
+        client.subscribe(events.append)
+
+        device.report_status = 200
+        device.report_raw = (
+            f'{{"product":"{device.report["product"]}",{fields},"sn":"{SERIAL}"}}'
+        ).encode()
+        with pytest.raises(MalformedResponseError):
+            await client.async_refresh()
+        assert client.snapshot == offline
+        assert events == []
+
+        device.report_raw = None
+        device.report["properties"] = {"electricLevel": 0.0}
+        recovered = await client.async_refresh()
+        assert recovered.availability is Availability.ONLINE
+        assert recovered.properties["electricLevel"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        '"inverseMaxPower":100,"inverseMaxPower":800',
+        '"inverseMaxPower":1e309',
+        '"inverseMaxPower":NaN',
+    ],
+)
+async def test_invalid_limit_response_cannot_authorize_write(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    limits: str,
+) -> None:
+    async with _client(server, session) as client:
+        device.report["properties"] = {"inverseMaxPower": 800, "outputLimit": 500}
+        await client.async_refresh()
+        device.report_raw = (
+            f'{{"sn":"{SERIAL}","product":"{device.report["product"]}",'
+            f'"properties":{{{limits},"outputLimit":500}}}}'
+        ).encode()
+        with pytest.raises(MalformedResponseError):
+            await client.async_set("outputLimit", 500)
+        assert device.writes == []
+
+        device.report_raw = None
+        await client.async_set("outputLimit", 500)
+        assert len(device.writes) == 1
+        assert device.writes[0]["properties"] == {"outputLimit": 500}
+
+
+async def test_ambiguous_acknowledgement_never_retries_a_write(
+    server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
+) -> None:
+    device.report["properties"] = {"inverseMaxPower": 800, "outputLimit": 500}
+    device.write_reply = (
+        b'{"success":false,"success":true,"code":200,"sn":"TESTDEV00000001"}'
+    )
+    async with _client(server, session) as client:
+        with pytest.raises(MalformedResponseError):
+            await client.async_set("outputLimit", 500)
+        assert len(device.writes) == 1
+        assert device.report_calls == 1
+
+
 async def test_recovery_ignores_bad_timestamp(
     server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
 ) -> None:
