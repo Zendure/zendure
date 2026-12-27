@@ -15,6 +15,7 @@ from zendure import (
     DeviceMismatchError,
     DevicePropertiesChanged,
     MalformedResponseError,
+    PackState,
     UnsupportedDeviceError,
     ZendureClient,
     ZendureConnectionError,
@@ -140,6 +141,44 @@ async def test_empty_report_does_not_restore_cached_state(
         snapshot = await client.async_refresh()
         assert snapshot.availability is Availability.ONLINE
         assert snapshot.properties["electricLevel"] == 0
+        assert isinstance(events[0], DeviceAvailabilityChanged)
+
+
+@pytest.mark.parametrize("last", [None, 99])
+async def test_invalid_final_pack_value_does_not_restore_cached_state(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    last: int | None,
+) -> None:
+    events: list[ZendureEvent] = []
+    device.report["properties"] = {"gridInputPower": 0}
+    device.report["packData"] = [{"sn": "A", "packState": 1}]
+    async with _client(server, session, offline_threshold=1) as client:
+        await client.async_refresh()
+        device.report_status = 503
+        await _fail_times(client, 1)
+        offline = client.snapshot
+        client.subscribe(events.append)
+
+        device.report_status = 200
+        device.report["properties"] = {}
+        device.report["packData"] = [
+            {"sn": "A", "packState": 1},
+            {"sn": "A", "packState": last},
+        ]
+        with pytest.raises(MalformedResponseError):
+            await client.async_refresh()
+        assert client.availability is Availability.OFFLINE
+        assert client.snapshot == offline
+        assert events == []
+
+        # A real zero on a different pack still permits recovery.
+        device.report["packData"].insert(1, {"sn": "B", "packState": 0})
+        recovered = await client.async_refresh()
+        assert recovered.availability is Availability.ONLINE
+        assert recovered.batteries[0].properties["packState"] is None
+        assert recovered.batteries[1].properties["packState"] is PackState.STANDBY
         assert isinstance(events[0], DeviceAvailabilityChanged)
 
 
