@@ -63,6 +63,7 @@ class ZendureClient:
         self._closed = False
         self._write_lock = asyncio.Lock()
         self._faults_supported: bool | None = None
+        self._fault_read: asyncio.Task[DeviceSnapshot] | None = None
 
     async def __aenter__(self) -> Self:
         return self
@@ -135,6 +136,7 @@ class ZendureClient:
     async def async_refresh_faults(self) -> DeviceSnapshot:
         """Read the active fault codes once and merge them.
 
+        Concurrent callers share one in-flight fault request.
         Reads the device first if it has never been read, since faults are
         checked against its identity. A failed fault read never counts toward
         the offline threshold: it only makes ``active_faults`` unknown.
@@ -149,6 +151,19 @@ class ZendureClient:
             raise ClientClosedError("client is closed")
         if self._faults_supported is False:
             raise UnsupportedFeatureError("fault codes")
+        # A second GET queued behind a 404 could undo the unsupported state.
+        if self._fault_read is None or self._fault_read.done():
+            self._fault_read = asyncio.create_task(self._refresh_faults_once())
+            self._fault_read.add_done_callback(self._clear_fault_read)
+        return await asyncio.shield(self._fault_read)
+
+    def _clear_fault_read(self, task: asyncio.Task[DeviceSnapshot]) -> None:
+        if self._fault_read is task:
+            self._fault_read = None
+        if not task.cancelled():
+            task.exception()  # Retrieve errors even if all waiters cancelled.
+
+    async def _refresh_faults_once(self) -> DeviceSnapshot:
         snapshot = self.snapshot or await self.async_refresh()
         try:
             report = await self._protocol.async_read_faults()
@@ -219,9 +234,10 @@ class ZendureClient:
             return
         self._closed = True
         await self._poller.stop()
-        if (task := self._inflight) is not None:
+        reads = [t for t in (self._inflight, self._fault_read) if t is not None]
+        for task in reads:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*reads, return_exceptions=True)
         self._listeners.clear()
 
     def _dispatch(self, events: list[ZendureEvent]) -> None:
