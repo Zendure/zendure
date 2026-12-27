@@ -153,8 +153,9 @@ class ZendureClient:
         try:
             report = await self._protocol.async_read_faults()
             snapshot, events = self._store.merge_faults(report)
-        except UnsupportedFeatureError:
+        except UnsupportedFeatureError as err:
             self._faults_supported = False
+            self._store.record_fault_failure(err)
             _LOGGER.info(
                 "Device %s does not report fault codes",
                 mask_serial(snapshot.serial_number),
