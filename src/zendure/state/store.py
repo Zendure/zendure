@@ -98,14 +98,16 @@ class DeviceStore:
         if pinned is not None and report.serial_number != pinned:
             raise DeviceMismatchError(pinned, report.serial_number)
         # Identity alone must not restore cached values or reset the failure count.
-        if not any(
-            value is not None for value in report.properties.values()
-        ) and not any(
-            value is not None
-            for battery in report.batteries
-            for value in battery.properties.values()
-        ):
-            raise MalformedResponseError("report has no device or battery values")
+        if not any(value is not None for value in report.properties.values()):
+            # A pack may appear more than once. Match merge_values: the last
+            # value for each pack and key wins, even when it decodes to None.
+            pack_values = {
+                (battery.serial_number, key): value
+                for battery in report.batteries
+                for key, value in battery.properties.items()
+            }
+            if not any(value is not None for value in pack_values.values()):
+                raise MalformedResponseError("report has no device or battery values")
 
         if self._availability is Availability.OFFLINE:
             _LOGGER.info(
