@@ -1,10 +1,12 @@
 """Fault codes end to end: client -> local HTTP -> fake device."""
 
+import asyncio
 import logging
 from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from fake_device import FakeDevice
 
@@ -115,6 +117,94 @@ async def test_unsupported_is_remembered(
     assert device.error_calls == 1
     assert snapshot.active_faults is None
     assert snapshot.availability is Availability.ONLINE
+
+
+@pytest.mark.parametrize("codes", [(), (6,)])
+async def test_unsupported_after_success_marks_faults_unknown(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    codes: tuple[int, ...],
+) -> None:
+    device.error_codes = list(codes)
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        previous = await client.async_refresh_faults()
+        assert previous.active_faults == codes
+        client.subscribe(events.append)
+        device.error_status = 404
+        with pytest.raises(UnsupportedFeatureError):
+            await client.async_refresh_faults()
+        assert client.faults_supported is False
+        snapshot = client.snapshot
+    assert snapshot is not None
+    assert snapshot.active_faults is None
+    assert snapshot.fault_since == {}
+    assert snapshot.availability is Availability.ONLINE
+    assert events == []
+
+
+async def test_queued_fault_read_cannot_undo_unsupported(
+    session: aiohttp.ClientSession, report_5000maxpro: dict[str, Any]
+) -> None:
+    class Device(FakeDevice):
+        async def handle_error(self, request: web.Request) -> web.Response:
+            # Fault 6, then 404. Any extra GET would return an empty list.
+            self.error_codes = [6] if self.error_calls == 0 else []
+            self.error_status = 404 if self.error_calls == 1 else 200
+            return await super().handle_error(request)
+
+    device = Device(report_5000maxpro)
+    events: list[ZendureEvent] = []
+    async with (
+        TestServer(device.build_app(), host="127.0.0.1") as server,
+        _client(server, session) as client,
+    ):
+        previous = await client.async_refresh_faults()
+        assert previous.active_faults == (6,)
+        client.subscribe(events.append)
+        results = await asyncio.gather(
+            client.async_refresh_faults(),
+            client.async_refresh_faults(),
+            return_exceptions=True,
+        )
+        assert all(isinstance(r, UnsupportedFeatureError) for r in results)
+        with pytest.raises(UnsupportedFeatureError):
+            await client.async_refresh_faults()
+        assert client.faults_supported is False
+        assert client.snapshot is not None
+        assert client.snapshot.active_faults is None
+    assert device.error_calls == 2
+    assert events == []
+
+
+async def test_close_cancels_inflight_fault_read(
+    session: aiohttp.ClientSession, report_5000maxpro: dict[str, Any]
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Device(FakeDevice):
+        async def handle_error(self, request: web.Request) -> web.Response:
+            entered.set()
+            await release.wait()
+            return await super().handle_error(request)
+
+    device = Device(report_5000maxpro)
+    async with (
+        TestServer(device.build_app(), host="127.0.0.1") as server,
+        _client(server, session) as client,
+    ):
+        refresh = asyncio.create_task(client.async_refresh_faults())
+        try:
+            async with asyncio.timeout(2):
+                await entered.wait()
+                await client.close()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+        assert client.faults_supported is None
 
 
 async def test_failed_fault_read_does_not_count_toward_offline(
