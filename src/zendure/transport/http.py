@@ -13,6 +13,7 @@ Design rules:
 import asyncio
 import json
 import logging
+import math
 from typing import Any, Final
 
 import aiohttp
@@ -137,12 +138,33 @@ class HttpTransport:
         return bytes(buffer)
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # Last-key-wins can hide a conflicting serial, limit or acknowledgement.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return obj
+
+
+def _finite_number(raw: str) -> float:
+    # Reject both non-standard constants and numbers that overflow (e.g. 1e309).
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
 def _decode_object(raw: bytes, method: str, path: str) -> dict[str, Any] | None:
     if not raw.strip():
         return None
     try:
-        decoded = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        decoded = json.loads(
+            raw,
+            object_pairs_hook=_unique_object,
+            parse_float=_finite_number,
+            parse_constant=_finite_number,
+        )
+    except (ValueError, RecursionError) as err:
         raise MalformedResponseError(f"{method} {path} returned invalid JSON") from err
     if not isinstance(decoded, dict):
         raise MalformedResponseError(f"{method} {path} JSON is not an object")

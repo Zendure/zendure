@@ -64,6 +64,9 @@ class ClientClosedError(ZendureError):
 class UnsupportedDeviceError(ZendureError):
     """The device's product model is not registered in the capability catalog."""
 
+    # Set when a report identifies the device. Never include it in the message.
+    serial_number: str | None = None
+
     def __init__(self, product: str) -> None:
         super().__init__(f"Unsupported device product: {product!r}")
         self.product = product
