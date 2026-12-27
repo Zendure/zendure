@@ -117,6 +117,31 @@ async def test_unsupported_is_remembered(
     assert snapshot.availability is Availability.ONLINE
 
 
+@pytest.mark.parametrize("codes", [(), (6,)])
+async def test_unsupported_after_success_marks_faults_unknown(
+    server: TestServer,
+    session: aiohttp.ClientSession,
+    device: FakeDevice,
+    codes: tuple[int, ...],
+) -> None:
+    device.error_codes = list(codes)
+    events: list[ZendureEvent] = []
+    async with _client(server, session, offline_threshold=1) as client:
+        previous = await client.async_refresh_faults()
+        assert previous.active_faults == codes
+        client.subscribe(events.append)
+        device.error_status = 404
+        with pytest.raises(UnsupportedFeatureError):
+            await client.async_refresh_faults()
+        assert client.faults_supported is False
+        snapshot = client.snapshot
+    assert snapshot is not None
+    assert snapshot.active_faults is None
+    assert snapshot.fault_since == {}
+    assert snapshot.availability is Availability.ONLINE
+    assert events == []
+
+
 async def test_failed_fault_read_does_not_count_toward_offline(
     server: TestServer, session: aiohttp.ClientSession, device: FakeDevice
 ) -> None:
